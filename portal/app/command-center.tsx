@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Launchpad from "./launchpad";
 
 type Project = { id: string; name: string; quota?: Record<string, number> };
@@ -119,6 +119,22 @@ export default function CommandCenter() {
       setBusy(false);
     }
   }, [selectedProject]);
+
+  const automaticConnectionAttempted = useRef(false);
+  useEffect(() => {
+    if (automaticConnectionAttempted.current) return;
+    automaticConnectionAttempted.current = true;
+    // This file is generated outside the repository and mounted only into the
+    // isolated local portfolio stack. No credentials are built into the image.
+    void fetch("/demo-connection.json", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) return;
+      const target = await response.json() as Connection;
+      setProjects([]); setResources([]); setOperations([]); setAudit([]);
+      setNotice("Connecting to the local sample environment");
+      await refresh(target);
+      setConnection(target);
+    }).catch(() => setError("The local demo connection is unavailable. Use Connect to choose your APIs."));
+  }, [refresh]);
 
   useEffect(() => {
     if (!connection) return;
