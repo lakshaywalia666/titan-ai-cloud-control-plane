@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Project Titan APIs
+  title: TITAN AI Control Plane APIs
   version: 0.1.0
   description: Control-plane, AI/knowledge, Cloud Launchpad and Titan Shop contracts for the local reference system.
 servers:

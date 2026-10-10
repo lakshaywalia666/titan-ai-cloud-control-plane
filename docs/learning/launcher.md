@@ -1,6 +1,6 @@
-# Project TITAN launcher
+# TITAN AI Control Plane launcher
 
-`titan.cmd` is the Windows entry point for starting and checking Project TITAN.
+`titan.cmd` is the Windows entry point for starting and checking TITAN AI Control Plane.
 It calls the auditable `titan.ps1` PowerShell launcher and changes no machine-wide
 PowerShell policy.
 

@@ -369,7 +369,7 @@ function Start-LocalTitan {
     }
     $composeArguments += @("up", "--detach", "--build")
 
-    Write-Stage "Building and starting Project TITAN"
+    Write-Stage "Building and starting TITAN AI Control Plane"
     Push-Location $script:ProjectRoot
     try {
         Invoke-CheckedCommand "docker" $composeArguments
@@ -402,7 +402,7 @@ function Start-LocalTitan {
         Start-Portal
     }
 
-    Write-Success "Project TITAN is running locally."
+    Write-Success "TITAN AI Control Plane is running locally."
     Write-Host "Control API : http://127.0.0.1:8090"
     Write-Host "AI API      : http://127.0.0.1:8100"
     Write-Host "Titan Shop  : http://127.0.0.1:8200"
@@ -439,7 +439,7 @@ function Show-LocalStatus {
 
 function Stop-LocalTitan {
     Assert-DockerReady
-    Write-Stage "Stopping Project TITAN while preserving data volumes"
+    Write-Stage "Stopping TITAN AI Control Plane while preserving data volumes"
     Stop-Portal
     Push-Location $script:ProjectRoot
     try {
@@ -447,11 +447,11 @@ function Stop-LocalTitan {
     } finally {
         Pop-Location
     }
-    Write-Success "Project TITAN is stopped. Docker volumes were preserved."
+    Write-Success "TITAN AI Control Plane is stopped. Docker volumes were preserved."
 }
 
 function Show-Doctor {
-    Write-Stage "Project TITAN prerequisite check"
+    Write-Stage "TITAN AI Control Plane prerequisite check"
     Write-Host "Project: $script:ProjectRoot"
     Write-Host "PowerShell: $($PSVersionTable.PSVersion)"
     $commands = @(
@@ -603,7 +603,7 @@ function Start-CloudSmoke {
 
 function Show-Menu {
     Write-Host ""
-    Write-Host "Project TITAN Launcher" -ForegroundColor Cyan
+    Write-Host "TITAN AI Control Plane Launcher" -ForegroundColor Cyan
     Write-Host "1. Check this computer"
     Write-Host "2. Create private settings file"
     Write-Host "3. Start local TITAN"

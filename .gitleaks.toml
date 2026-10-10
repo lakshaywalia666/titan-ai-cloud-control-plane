@@ -1,4 +1,4 @@
-title = "Project Titan secret detection"
+title = "TITAN AI Control Plane secret detection"
 
 [extend]
 useDefault = true

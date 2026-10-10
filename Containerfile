@@ -1,7 +1,7 @@
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm
 FROM ${PYTHON_IMAGE}
 
-LABEL org.opencontainers.image.title="Project Titan" \
+LABEL org.opencontainers.image.title="TITAN AI Control Plane" \
       org.opencontainers.image.description="Zero-cost-first AI-native control plane" \
       org.opencontainers.image.version="0.1.0"
 

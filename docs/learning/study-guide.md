@@ -1,4 +1,4 @@
-# Project Titan study guide
+# TITAN AI Control Plane study guide
 
 This guide is for studying the finished repository from first principles. Do not try
 to run every component at once. Complete one phase, write its completion record, then

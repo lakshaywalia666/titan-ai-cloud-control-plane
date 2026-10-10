@@ -225,7 +225,7 @@ export default function CommandCenter() {
 
       <section className="workspace" id="overview">
         <header className="topbar">
-          <div><p className="eyebrow">Project Titan / {activeView === "launchpad" ? "multi-cloud planning" : projects.find((item) => item.id === selectedProject)?.name ?? "no project"}</p><h1>{activeView === "overview" ? "Command center" : activeView === "launchpad" ? "Cloud launchpad" : activeView}</h1></div>
+          <div><p className="eyebrow">TITAN AI Control Plane / {activeView === "launchpad" ? "multi-cloud planning" : projects.find((item) => item.id === selectedProject)?.name ?? "no project"}</p><h1>{activeView === "overview" ? "Command center" : activeView === "launchpad" ? "Cloud launchpad" : activeView}</h1></div>
           <div className="top-actions">
             <button className="health-pill" type="button" onClick={() => setConnectOpen(true)}><i className={connection ? "connected" : ""} /> {connection ? "Live control plane" : "Demo mode · connect"}</button>
             {activeView !== "launchpad" && <button className="primary-button" type="button" onClick={() => setResourceOpen(true)}>Create resource</button>}

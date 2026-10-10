@@ -169,7 +169,7 @@ chmod 0755 "$TITAN_BIN/titan-up" "$TITAN_BIN/titan-down" "$TITAN_BIN/titan-healt
 
 cat > /etc/systemd/system/titan-smoke.service <<'UNIT'
 [Unit]
-Description=Project TITAN disposable cloud smoke environment
+Description=TITAN AI Control Plane disposable cloud smoke environment
 After=docker.service network-online.target
 Requires=docker.service
 Wants=network-online.target

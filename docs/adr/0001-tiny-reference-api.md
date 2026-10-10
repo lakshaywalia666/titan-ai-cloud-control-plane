@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-08-16
-- Owners: Project Titan
+- Owners: TITAN AI Control Plane
 
 ## Context
 
