@@ -61,7 +61,7 @@ async function readJson<T>(response: Response): Promise<T> {
 
 function displayTime(value: string): string {
   const date = new Date(value);
-  return Number.isNaN(date.valueOf()) ? "--:--" : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return Number.isNaN(date.valueOf()) ? "--:--" : date.toISOString().slice(11, 16) + " UTC";
 }
 
 export default function CommandCenter() {
