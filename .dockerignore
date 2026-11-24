@@ -1,6 +1,7 @@
 .git
 .github
 .env
+.titan
 .venv
 **/__pycache__
 **/*.pyc
@@ -17,6 +18,7 @@ infrastructure
 labs
 platform
 portal
+portal.zip
 preview-labs
 tests
 var
