@@ -66,6 +66,15 @@ def plan_service_reconciliation(
     if FINALIZER not in finalizers:
         actions.append(OperatorAction("add-finalizer", {"finalizer": FINALIZER}))
     desired_child = _deployment(name, namespace, image, replicas, port, generation)
+    container = desired_child["spec"]["template"]["spec"]["containers"][0]
+    if "healthPath" in spec:
+        container["readinessProbe"] = {"httpGet": {"path": spec["healthPath"], "port": "http"}, "periodSeconds": 2}
+        container["env"] = [{"name": "PORT", "value": str(port)}]
+    if "cpuMillis" in spec:
+        container["resources"]["limits"]["cpu"] = f"{spec['cpuMillis']}m"
+    if "memoryMiB" in spec:
+        container["resources"]["limits"]["memory"] = f"{spec['memoryMiB']}Mi"
+        container["resources"]["requests"]["memory"] = f"{min(64, spec['memoryMiB'])}Mi"
     if not _child_matches(child_deployment, desired_child):
         actions.append(OperatorAction("apply-child", desired_child))
     if not provider_ready:

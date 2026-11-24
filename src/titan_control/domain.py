@@ -11,6 +11,14 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 
+class ControlPlaneError(RuntimeError):
+    pass
+
+
+class QuotaExceededError(ControlPlaneError):
+    pass
+
+
 class ResourceState(StrEnum):
     PENDING = "PENDING"
     PROVISIONING = "PROVISIONING"
@@ -35,6 +43,10 @@ class Identity:
     subject: str
     roles: tuple[str, ...]
     project_ids: tuple[str, ...] = ()
+    project_roles: tuple[tuple[str, str], ...] = ()
+
+    def roles_for(self, project_id: str | None) -> frozenset[str]:
+        return frozenset((*self.roles, *(role for project, role in self.project_roles if project == project_id)))
 
 
 @dataclass(frozen=True, slots=True)

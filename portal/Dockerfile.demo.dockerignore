@@ -1,0 +1,15 @@
+.git
+**/.env*
+**/*.pem
+**/*.key
+node_modules
+.pnpm-store
+.pnpm-cache
+dist
+.next
+.vinext
+.wrangler
+node-compile-cache
+coverage
+.openai/*
+!.openai/hosting.json

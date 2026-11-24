@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
+from unittest.mock import patch
 
 from titan_control.domain import Identity, ResourceState
 from titan_control.policy import PolicyEngine
@@ -40,12 +43,14 @@ class ControlPlaneTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary_directory.cleanup()
 
-    def create_service(self, *, key: str = "create-service-0001"):
+    def create_service(
+        self, *, key: str = "create-service-0001", name: str = "payments-api"
+    ):
         return self.control_plane.create_resource(
             identity=self.developer,
             project_id=self.project.id,
             kind="service",
-            name="payments-api",
+            name=name,
             spec={
                 "image": "registry.example/payments@sha256:abc",
                 "resources": {"cpu": 1, "memory_mb": 512, "gpu": 0},
@@ -55,10 +60,11 @@ class ControlPlaneTests(unittest.TestCase):
 
     def test_idempotent_create_returns_same_resource(self) -> None:
         first = self.create_service()
+        self.create_service(key="create-service-0002", name="orders-api")
         second = self.create_service()
 
-        self.assertEqual(first.id, second.id)
-        self.assertEqual(1, len(self.store.list_resources(self.project.id)))
+        self.assertEqual(first, second)
+        self.assertEqual(2, len(self.store.list_resources(self.project.id)))
 
     def test_reusing_key_for_different_request_is_rejected(self) -> None:
         self.create_service()
@@ -116,6 +122,37 @@ class ControlPlaneTests(unittest.TestCase):
                 },
                 idempotency_key="create-model-0001",
             )
+
+    def test_concurrent_create_and_update_share_quota(self) -> None:
+        existing = self.create_service()
+        start = Barrier(2, timeout=5)
+        transaction = self.store.transaction
+
+        def synchronized_transaction():
+            start.wait()
+            return transaction()
+
+        def create() -> None:
+            self.create_service(key="create-service-0002", name="orders-api")
+
+        def update() -> None:
+            self.control_plane.update_resource(
+                identity=self.developer,
+                resource_id=existing.id,
+                spec={**existing.spec, "resources": {"cpu": 2}},
+                expected_generation=existing.generation,
+            )
+
+        with (
+            patch.object(self.store, "transaction", side_effect=synchronized_transaction),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            results = [executor.submit(create), executor.submit(update)]
+            errors = [result.exception() for result in results]
+
+        self.assertEqual(1, errors.count(None), errors)
+        self.assertIsInstance(next(error for error in errors if error), QuotaExceededError)
+        self.assertEqual(2, self.store.project_allocation(self.project.id)["cpu"])
 
     def test_viewer_cannot_create_resource_and_denial_is_audited(self) -> None:
         viewer = Identity("viewer@example.test", ("viewer",), (self.project.id,))

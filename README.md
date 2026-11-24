@@ -43,6 +43,10 @@ Optional components are enabled only when the learner is ready to study them.
 </details>
 
 ## Project status
+
+Use [Run and deploy with TITAN](docs/learning/deployments.md) to start a real Docker
+workload from the portal. The guide also covers the public demo, team sign-in,
+Kubernetes deployment, Cloud Run previews, and the AI playground.
 
 | Area | Status | What that means |
 |---|---|---|
@@ -247,6 +251,13 @@ the official provider calculator instead. Read the complete
 [Cloud Launchpad architecture](docs/architecture/cloud-launchpad.md).
 
 ## Fastest local start on Windows
+
+To try the guided Docker deployment flow, run `python titan_dev.py` from the
+repository root. The launcher checks the host, builds an HTTP starter, starts the
+portal and APIs, and prints the location of the local bearer token. Open
+**Deployments** in the portal after connecting. See the [deployment guide](docs/learning/deployments.md).
+
+The PowerShell launcher below starts the Compose-based engineering lab.
 
 The launcher is the recommended path for this repository.
 

@@ -313,7 +313,7 @@ function Start-Portal {
         Write-Stage "Installing portal packages from the lockfile"
         Push-Location $portalDirectory
         try {
-            Invoke-CheckedCommand "pnpm" @("install", "--frozen-lockfile")
+            Invoke-CheckedCommand "pnpm" @("install", "--frozen-lockfile", "--store-dir", (Join-Path $portalDirectory ".pnpm-store"), "--cache-dir", (Join-Path $portalDirectory ".pnpm-cache"))
         } finally {
             Pop-Location
         }
@@ -322,7 +322,7 @@ function Start-Portal {
     $stdoutPath = Join-Path $script:TitanRuntimeDirectory "portal.stdout.log"
     $stderrPath = Join-Path $script:TitanRuntimeDirectory "portal.stderr.log"
     $process = Start-Process -FilePath "cmd.exe" `
-        -ArgumentList @("/d", "/s", "/c", "pnpm run dev") `
+        -ArgumentList @("/d", "/s", "/c", "pnpm run dev --hostname 127.0.0.1 --port 3000") `
         -WorkingDirectory $portalDirectory `
         -WindowStyle Hidden `
         -RedirectStandardOutput $stdoutPath `

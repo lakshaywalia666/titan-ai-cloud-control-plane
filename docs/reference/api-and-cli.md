@@ -11,13 +11,23 @@ message and request ID.
 |---|---|---|
 | GET | `/healthz` | liveness and readiness for the local store |
 | GET | `/metrics` | Prometheus exposition |
+| GET | `/v1/me`, `/v1/capabilities` | current identity and enabled deployment targets |
 | GET/POST | `/v1/projects` | list or create projects |
 | GET/POST | `/v1/projects/{id}/resources` | list or create desired resources |
 | GET/PATCH/DELETE | `/v1/resources/{id}` | observe, update or request deletion |
+| POST | `/v1/resources/{id}/inspect` | queue a workload health and log observation |
+| POST | `/v1/resources/{id}/rollback` | restore a healthy specification using `If-Match` |
 | POST | `/v1/reconcile` | operator-only bounded reconciliation batch |
 | GET | `/v1/operations` | operator operation history |
 | GET | `/v1/audit` | operator audit history |
 | GET | `/v1/projects/{id}/usage` | aggregate metering |
+| GET/POST/DELETE | `/v1/projects/{id}/members` | list, invite, change or remove project members |
+| GET/POST | `/v1/projects/{id}/tokens` | list or issue expiring automation tokens |
+| DELETE | `/v1/projects/{id}/tokens/{token_id}` | revoke a project automation token |
+
+Team routes require the admin role and a configured team database. Portal sign-in
+uses `POST /v1/auth/start` and `POST /v1/auth/exchange` from the configured portal
+origin. Sign out with `POST /v1/auth/logout`.
 
 Resource kinds are `service`, `database`, `model`, `knowledge_base`, `agent` and
 `job`. Schemas enforce bounded, kind-specific desired state.
@@ -31,6 +41,7 @@ Resource kinds are `service`, `database`, `model`, `knowledge_base`, `agent` and
 | POST | `/v1/knowledge/documents` | idempotent versioned ingestion |
 | POST | `/v1/knowledge/search` | ACL-aware hybrid retrieval |
 | POST | `/v1/budgets` | project token usage and remaining budget |
+| POST | `/v1/usage/history` | recent inference metadata for the authorized project |
 
 ## Titan Shop (`:8200`)
 
@@ -55,7 +66,8 @@ Resource kinds are `service`, `database`, `model`, `knowledge_base`, `agent` and
 
 The supported input is one containerized HTTP application with optional PostgreSQL
 and object storage. A plan always reports `cloud_mutation_performed: false`; it never
-accepts cloud credentials or applies infrastructure. See the
+accepts cloud credentials or applies infrastructure. Eligible stateless Google
+Cloud plans include inputs for the separately approved Cloud Run preview workflow. See the
 [Cloud Launchpad architecture](../architecture/cloud-launchpad.md).
 
 ## CLI

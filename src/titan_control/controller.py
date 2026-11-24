@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Mapping
 
 from titan_api.server import configure_logging
+from titan_control.deployment import DeploymentProvider, DeploymentSettings
 from titan_control.reconciler import LocalResourceProvider, Reconciler
 from titan_control.store import SQLiteStore
 
@@ -45,9 +46,10 @@ def run_controller(
 ) -> None:
     logger = logging.getLogger("titan.control.controller")
     stopper = stop_event or threading.Event()
-    reconciler = Reconciler(
-        SQLiteStore(Path(settings.database_path)), LocalResourceProvider()
-    )
+    deployments = DeploymentSettings.from_environ()
+    provider = DeploymentProvider(deployments) if deployments.targets else LocalResourceProvider()
+    reconciler = Reconciler(SQLiteStore(Path(settings.database_path)), provider)
+    batch_size = 1 if deployments.targets else settings.batch_size
     logger.info(
         json.dumps(
             {
@@ -60,7 +62,7 @@ def run_controller(
     )
     while not stopper.is_set():
         started = time.monotonic()
-        summary = reconciler.run_once(settings.batch_size)
+        summary = reconciler.run_once(batch_size)
         if summary.claimed:
             logger.info(
                 json.dumps(

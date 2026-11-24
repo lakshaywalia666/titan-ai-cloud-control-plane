@@ -5,9 +5,17 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
-from titan_control.domain import Identity, Project, Resource, fingerprint
+from titan_control.deployment import DeploymentSettings
+from titan_control.domain import (
+    ControlPlaneError,
+    Identity,
+    Project,
+    QuotaExceededError as QuotaExceededError,
+    Resource,
+    fingerprint,
+)
 from titan_control.policy import PolicyEngine
-from titan_control.store import SQLiteStore
+from titan_control.store import GenerationConflictError, SQLiteStore
 
 NAME_PATTERN = re.compile(r"^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 SUPPORTED_KINDS = {
@@ -26,10 +34,6 @@ DEFAULT_QUOTA: dict[str, int | float] = {
 }
 
 
-class ControlPlaneError(RuntimeError):
-    pass
-
-
 class ValidationError(ControlPlaneError):
     pass
 
@@ -38,14 +42,11 @@ class AuthorizationError(ControlPlaneError):
     pass
 
 
-class QuotaExceededError(ControlPlaneError):
-    pass
-
-
 class ControlPlane:
-    def __init__(self, store: SQLiteStore, policy: PolicyEngine | None = None) -> None:
+    def __init__(self, store: SQLiteStore, policy: PolicyEngine | None = None, *, deployments: DeploymentSettings | None = None) -> None:
         self.store = store
         self.policy = policy or PolicyEngine()
+        self.deployments = deployments or DeploymentSettings()
 
     def create_project(
         self,
@@ -96,7 +97,7 @@ class ControlPlane:
             )
         normalized_name = self._validate_name(name)
         normalized_spec = self._validate_spec(normalized_kind, spec)
-        self._enforce_quota(project_id, normalized_spec)
+        self._validate_deployment(normalized_kind, normalized_spec)
         request = {
             "project_id": project_id,
             "kind": normalized_kind,
@@ -143,7 +144,9 @@ class ControlPlane:
             current.id,
         )
         normalized_spec = self._validate_spec(current.kind, spec)
-        self._enforce_quota(current.project_id, normalized_spec, replacing=current)
+        self._validate_deployment(current.kind, normalized_spec)
+        if normalized_spec.get("target", "simulation") != current.spec.get("target", "simulation"):
+            raise ValidationError("the deployment target cannot change after creation")
         return self.store.update_resource(
             resource_id=resource_id,
             spec=normalized_spec,
@@ -166,6 +169,28 @@ class ControlPlane:
             resource_id=resource_id, actor=identity.subject
         )
 
+    def rollback_resource(self, *, identity: Identity, resource_id: str, expected_generation: int) -> Resource:
+        current = self.get_resource(identity=identity, resource_id=resource_id)
+        if current.generation != expected_generation:
+            raise GenerationConflictError("the resource changed; refresh before rolling back")
+        key = "previous_healthy_spec" if current.observed_generation == current.generation else "last_healthy_spec"
+        spec = current.status.get(key)
+        if not spec:
+            raise ValidationError("there is no healthy deployment revision to roll back to")
+        return self.update_resource(identity=identity, resource_id=resource_id, spec=spec, expected_generation=expected_generation)
+
+    def inspect_resource(self, *, identity: Identity, resource_id: str) -> None:
+        current = self.get_resource(identity=identity, resource_id=resource_id)
+        if current.spec.get("target") not in self.deployments.targets:
+            raise ValidationError("inspection is available for configured deployment targets")
+        self.store.request_inspection(resource_id)
+
+    def _validate_deployment(self, kind: str, spec: Mapping[str, Any]) -> None:
+        if kind == "service":
+            self.deployments.validate(spec)
+        elif "target" in spec:
+            raise ValidationError("deployment targets apply to HTTP services")
+
     def _authorize(
         self,
         identity: Identity,
@@ -185,39 +210,6 @@ class ControlPlane:
             reason=decision.reason,
         )
         raise AuthorizationError(decision.reason)
-
-    def _enforce_quota(
-        self,
-        project_id: str,
-        candidate_spec: Mapping[str, Any],
-        *,
-        replacing: Resource | None = None,
-    ) -> None:
-        project = self.store.get_project(project_id)
-        allocation = self.store.project_allocation(project_id)
-        if replacing is not None:
-            allocation["resources"] -= 1
-            current_requested = replacing.spec.get("resources", {})
-            for metric in ("cpu", "memory_mb", "gpu"):
-                allocation[metric] -= float(current_requested.get(metric, 0))
-
-        requested = candidate_spec.get("resources", {})
-        projected = dict(allocation)
-        projected["resources"] += 1
-        for metric in ("cpu", "memory_mb", "gpu"):
-            projected[metric] += float(requested.get(metric, 0))
-
-        exceeded = [
-            metric
-            for metric, limit in project.quota.items()
-            if metric in projected and projected[metric] > float(limit)
-        ]
-        if exceeded:
-            summary = ", ".join(
-                f"{metric}={projected[metric]}>{project.quota[metric]}"
-                for metric in exceeded
-            )
-            raise QuotaExceededError(f"project quota exceeded: {summary}")
 
     @staticmethod
     def _validate_name(name: str) -> str:

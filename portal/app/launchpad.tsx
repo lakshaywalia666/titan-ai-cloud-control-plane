@@ -31,6 +31,7 @@ type Plan = {
   resources: { service_name: string; purpose: string }[];
   preflight_checks: string[];
   next_action: string;
+  cloud_run_preview?: { workflow: string; inputs: Record<string, string> } | null;
 };
 
 const providerNames = { aws: "Amazon Web Services", azure: "Microsoft Azure", gcp: "Google Cloud" };
@@ -182,7 +183,14 @@ export default function Launchpad({ connection }: { connection: LaunchpadConnect
           </article>)}
         </div>
       </>}
-      {plan && <article className="plan-result"><div><p className="eyebrow">No mutation performed</p><h2>{plan.provider_name} plan · {plan.status}</h2></div><p>{plan.next_action}</p><div className="plan-services">{plan.resources.map((resource) => <span key={resource.service_name}>{resource.service_name}</span>)}</div><small>Identity: {plan.credentials_policy.replaceAll("_", " ")}</small></article>}
+      {plan && <article className="plan-result"><div><p className="eyebrow">Dry-run plan</p><h2>{plan.provider_name} plan · {plan.status}</h2></div><p>{plan.next_action}</p><div className="plan-services">{plan.resources.map((resource) => <span key={resource.service_name}>{resource.service_name}</span>)}</div><small>Identity: {plan.credentials_policy.replaceAll("_", " ")}</small>
+        {plan.cloud_run_preview && <div className="feature-section">
+          <h3>Disposable Cloud Run preview</h3>
+          <p>Open <strong>Cloud Run workload preview</strong> in this TITAN repository’s GitHub Actions. Use these inputs and enter <code>DEPLOY_AND_DELETE_PREVIEW</code> after review.</p>
+          <pre className="feature-output">{JSON.stringify(plan.cloud_run_preview.inputs, null, 2)}</pre>
+          <p>The workflow uses a private service, checks its HTTPS endpoint, and verifies removal.</p>
+        </div>}
+      </article>}
     </section>
   );
 }

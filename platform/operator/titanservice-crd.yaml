@@ -43,6 +43,17 @@ spec:
                   minimum: 1
                   maximum: 65535
                   default: 8080
+                healthPath:
+                  type: string
+                  pattern: '^/[a-zA-Z0-9_./-]{0,127}$'
+                cpuMillis:
+                  type: integer
+                  minimum: 100
+                  maximum: 32000
+                memoryMiB:
+                  type: integer
+                  minimum: 32
+                  maximum: 65536
             status:
               type: object
               x-kubernetes-preserve-unknown-fields: true

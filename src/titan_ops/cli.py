@@ -16,6 +16,7 @@ def build_parser() -> argparse.ArgumentParser:
     backup = commands.add_parser("backup", help="create and verify an online backup")
     backup.add_argument("--control", required=True)
     backup.add_argument("--knowledge", required=True)
+    backup.add_argument("--usage", help="include the persistent AI usage database")
     backup.add_argument("--destination", required=True)
 
     verify = commands.add_parser("verify", help="verify checksums and SQLite integrity")
@@ -25,6 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("backup_directory")
     restore.add_argument("--control", required=True)
     restore.add_argument("--knowledge", required=True)
+    restore.add_argument("--usage", help="restore AI usage if it was included in the backup")
     restore.add_argument("--confirm", required=True)
     return parser
 
@@ -32,9 +34,13 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     arguments = build_parser().parse_args(argv)
     manager = SQLiteBackupManager()
+    if arguments.command in {"backup", "restore"}:
+        databases = {"control": arguments.control, "knowledge": arguments.knowledge}
+        if arguments.usage:
+            databases["usage"] = arguments.usage
     if arguments.command == "backup":
         manifest = manager.backup(
-            databases={"control": arguments.control, "knowledge": arguments.knowledge},
+            databases=databases,
             destination=Path(arguments.destination),
         )
     elif arguments.command == "verify":
@@ -42,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         manager.restore(
             backup_directory=arguments.backup_directory,
-            destinations={"control": arguments.control, "knowledge": arguments.knowledge},
+            destinations=databases,
             confirmation=arguments.confirm,
         )
         manifest = manager.verify(arguments.backup_directory)

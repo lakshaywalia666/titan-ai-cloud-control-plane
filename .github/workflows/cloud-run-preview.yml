@@ -1,0 +1,78 @@
+name: Cloud Run workload preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: Public GHCR image pinned by SHA-256 digest
+        required: true
+        type: string
+      port:
+        description: Container HTTP port
+        required: true
+        default: '8080'
+        type: string
+      health_path:
+        description: HTTP path to verify
+        required: true
+        default: /healthz
+        type: string
+      confirmation:
+        description: Enter DEPLOY_AND_DELETE_PREVIEW
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  preview:
+    if: inputs.confirmation == 'DEPLOY_AND_DELETE_PREVIEW'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: cloud-run-preview
+    env:
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ vars.GCP_REGION }}
+      GCP_PREVIEW_RUNTIME_ACCOUNT: ${{ vars.GCP_PREVIEW_RUNTIME_ACCOUNT }}
+      TITAN_PREVIEW_IMAGE_PREFIX: ${{ vars.TITAN_PREVIEW_IMAGE_PREFIX }}
+      TITAN_PREVIEW_IMAGE: ${{ inputs.image }}
+      TITAN_PREVIEW_PORT: ${{ inputs.port }}
+      TITAN_PREVIEW_HEALTH_PATH: ${{ inputs.health_path }}
+      TITAN_PREVIEW_CONFIRMATION: ${{ inputs.confirmation }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: Validate inputs and check for a conflicting service
+        id: preflight
+        run: bash infrastructure/opentofu/scripts/cloud-run-preview.sh check
+      - name: Deploy private preview
+        id: deploy
+        run: bash infrastructure/opentofu/scripts/cloud-run-preview.sh deploy
+      - name: Issue a service-scoped identity token
+        id: identity
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: id_token
+          id_token_audience: ${{ steps.deploy.outputs.url }}
+          id_token_include_email: true
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Verify the workload over HTTPS
+        env:
+          TITAN_PREVIEW_URL: ${{ steps.deploy.outputs.url }}
+          TITAN_PREVIEW_ID_TOKEN: ${{ steps.identity.outputs.id_token }}
+        run: bash infrastructure/opentofu/scripts/cloud-run-preview.sh verify
+      - name: Delete and verify removal
+        if: always() && steps.preflight.outcome == 'success'
+        run: bash infrastructure/opentofu/scripts/cloud-run-preview.sh delete

@@ -26,7 +26,7 @@ class BackupTests(unittest.TestCase):
 
     def test_backup_verify_and_guarded_restore(self) -> None:
         manager = SQLiteBackupManager()
-        backup = self.root / "backup"
+        backup = self.root / "backup%20copy"
         manager.backup(
             databases={"control": self.control, "knowledge": self.knowledge},
             destination=backup,

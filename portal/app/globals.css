@@ -24,7 +24,7 @@ body {
 button, a { font: inherit; }
 button { cursor: pointer; }
 
-.shell { min-height: 100vh; display: grid; grid-template-columns: 72px minmax(0, 1fr); }
+.shell { min-height: 100vh; display: grid; grid-template-columns: 132px minmax(0, 1fr); }
 .rail {
   position: sticky;
   top: 0;
@@ -47,15 +47,15 @@ button { cursor: pointer; }
   font-weight: 800;
   letter-spacing: -0.06em;
 }
-.rail nav { display: grid; gap: 10px; margin-top: 92px; }
+.rail nav { display: grid; gap: 5px; width: 100%; margin-top: 42px; }
 .rail-link {
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  color: #68736d;
+  width: 100%;
+  min-height: 40px;
+  padding: 7px 12px;
+  text-align: left;
+  color: #a1aca5;
   text-decoration: none;
-  font: 600 10px/1 var(--font-geist-mono), monospace;
+  font: 600 12px/1.25 var(--font-geist-sans), sans-serif;
   border-left: 2px solid transparent;
   border-top: 0;
   border-right: 0;
@@ -222,6 +222,24 @@ select:focus, input:focus, textarea:focus { border-color: rgba(168, 255, 120, .5
 .plan-services { display: flex; flex-wrap: wrap; gap: 8px; margin: 20px 0; }
 .plan-services span { padding: 7px 9px; border: 1px solid var(--line); color: var(--acid); font: 10px var(--font-geist-mono), monospace; }
 
+.feature-layout { display: grid; gap: 16px; margin-top: 24px; }
+.feature-section { display: grid; gap: 16px; min-height: 0; padding: clamp(16px, 3vw, 26px); min-width: 0; }
+.feature-section > p { margin: 0; color: #aebbb2; }
+.feature-section .panel-heading { padding: 0 0 12px; }
+.feature-section a { color: var(--acid); text-decoration: underline; width: fit-content; }
+.feature-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 14px; }
+.feature-form label, .feature-actions label, .feature-section > label { display: grid; gap: 6px; color: #b6c4bc; font-size: 13px; }
+.feature-wide { grid-column: 1 / -1; }
+.feature-section input, .feature-section select, .feature-section textarea { padding: 9px 10px; width: 100%; }
+.feature-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.feature-actions .quiet-button, .feature-list .quiet-button { padding: 8px 10px; border: 1px solid var(--line); }
+.feature-output { margin: 0; padding: 14px; border: 1px solid var(--line); background: #0a100d; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; }
+.feature-list { display: grid; padding: 0; margin: 0; list-style: none; }
+.feature-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.feature-list li span, .feature-list li time { color: #aebbb2; font-size: 13px; }
+.feature-section button:disabled { opacity: .55; cursor: not-allowed; }
+.rail-link:focus-visible, .feature-section button:focus-visible, .feature-section a:focus-visible { outline: 2px solid var(--acid); outline-offset: 2px; }
+
 @media (max-width: 900px) {
   .signal-grid { grid-template-columns: repeat(2, 1fr); }
   .signal-card:nth-child(2) { border-right: 0; }
@@ -236,7 +254,10 @@ select:focus, input:focus, textarea:focus { border-color: rgba(168, 255, 120, .5
 }
 @media (max-width: 620px) {
   .shell { grid-template-columns: 1fr; }
-  .rail { display: none; }
+  .rail { position: static; height: auto; padding: 8px 14px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .rail .brand-mark, .rail .rail-status { display: none; }
+  .rail nav { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
+  .rail-link { width: auto; padding: 5px 8px; }
   .workspace { padding: 24px 18px 40px; }
   .topbar { align-items: flex-start; flex-direction: column; }
   .top-actions { width: 100%; justify-content: space-between; }
@@ -256,4 +277,5 @@ select:focus, input:focus, textarea:focus { border-color: rgba(168, 255, 120, .5
   .launchpad-form { grid-template-columns: 1fr; }
   .launchpad-form label.wide { grid-column: auto; }
   .readiness { flex-direction: column; }
+  .feature-form { grid-template-columns: minmax(0, 1fr); }
 }

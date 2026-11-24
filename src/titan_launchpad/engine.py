@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -103,6 +104,16 @@ class RecommendationEngine:
 
         repository = workload["repository_url"].removeprefix("https://github.com/")
         status = "BLOCKED" if blockers else "READY_FOR_CREDENTIALS"
+        preview = None
+        if (
+            not blockers and provider_key == "gcp" and workload["database"] == "none"
+            and not workload["object_storage"] and not workload["health_path"].startswith("//")
+            and re.fullmatch(r"/[a-zA-Z0-9_./-]{0,127}", workload["health_path"])
+        ):
+            preview = {
+                "workflow": "cloud-run-preview.yml",
+                "inputs": {"image": workload["image"], "port": str(workload["container_port"]), "health_path": workload["health_path"]},
+            }
         return {
             "id": plan_id or f"pln_{uuid4().hex}",
             "schema_version": "1.0",
@@ -115,6 +126,7 @@ class RecommendationEngine:
             "status": status,
             "cloud_mutation_performed": False,
             "approval_required": True,
+            "cloud_run_preview": preview,
             "credentials_policy": "OIDC_ONLY_NO_LONG_LIVED_KEYS",
             "blockers": blockers,
             "resources": resources,

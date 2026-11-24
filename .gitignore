@@ -22,6 +22,7 @@ portal/.vinext/
 portal/.wrangler/
 portal/dist/
 portal/tsconfig.tsbuildinfo
+/portal.zip
 **/.terraform/
 **/terraform.tfvars
 *.tfstate
@@ -56,7 +57,11 @@ operator-key.pub
 **/db-private.php
 
 .git
-.github
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/cloud-run-preview.yml
+!/.github/workflows/portal-release.yml
 .portfolio-alignment
 **/node_modules
 **/.openai

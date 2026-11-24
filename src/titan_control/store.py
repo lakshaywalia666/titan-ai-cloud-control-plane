@@ -13,6 +13,7 @@ from titan_control.domain import (
     Operation,
     OperationState,
     Project,
+    QuotaExceededError,
     Resource,
     ResourceState,
     canonical_json,
@@ -84,6 +85,9 @@ CREATE TABLE IF NOT EXISTS operations (
 
 CREATE INDEX IF NOT EXISTS idx_operations_ready
 ON operations(state, next_attempt_at, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_operations_resource
+ON operations(resource_id, state, action);
 
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     scope TEXT NOT NULL,
@@ -216,31 +220,60 @@ class SQLiteStore:
 
     def get_project(self, project_id: str) -> Project:
         with closing(self._connect()) as connection:
-            row = connection.execute(
-                "SELECT * FROM projects WHERE id = ?", (project_id,)
-            ).fetchone()
-        if row is None:
-            raise NotFoundError(f"project not found: {project_id}")
-        return _project_from_row(row)
+            return self._require_project(connection, project_id)
 
     def project_allocation(self, project_id: str) -> dict[str, float]:
-        allocation = {"resources": 0.0, "cpu": 0.0, "memory_mb": 0.0, "gpu": 0.0}
         with closing(self._connect()) as connection:
-            rows = connection.execute(
-                """
-                SELECT spec_json FROM resources
-                WHERE project_id = ? AND state != ? AND deletion_requested = 0
-                """,
-                (project_id, ResourceState.DELETED.value),
-            ).fetchall()
+            return self._project_allocation(connection, project_id)
+
+    @staticmethod
+    def _project_allocation(
+        connection: sqlite3.Connection,
+        project_id: str,
+        *,
+        exclude_resource_id: str | None = None,
+    ) -> dict[str, float]:
+        allocation = {"resources": 0.0, "cpu": 0.0, "memory_mb": 0.0, "gpu": 0.0}
+        rows = connection.execute(
+            """
+            SELECT spec_json FROM resources
+            WHERE project_id = ? AND state != ? AND deletion_requested = 0
+              AND id IS NOT ?
+            """,
+            (project_id, ResourceState.DELETED.value, exclude_resource_id),
+        )
         for row in rows:
-            specification = json.loads(row["spec_json"])
-            requested = specification.get("resources", {})
-            allocation["resources"] += 1
-            allocation["cpu"] += float(requested.get("cpu", 0))
-            allocation["memory_mb"] += float(requested.get("memory_mb", 0))
-            allocation["gpu"] += float(requested.get("gpu", 0))
+            SQLiteStore._add_allocation(allocation, json.loads(row["spec_json"]))
         return allocation
+
+    @staticmethod
+    def _add_allocation(allocation: dict[str, float], spec: Mapping[str, Any]) -> None:
+        requested = spec.get("resources", {})
+        replicas = int(spec.get("replicas", 1)) if spec.get("target") == "kubernetes" else 1
+        allocation["resources"] += 1
+        for metric in ("cpu", "memory_mb", "gpu"):
+            allocation[metric] += replicas * float(requested.get(metric, 0))
+
+    def _enforce_quota(
+        self,
+        connection: sqlite3.Connection,
+        project: Project,
+        candidate_spec: Mapping[str, Any],
+        *,
+        exclude_resource_id: str | None = None,
+    ) -> None:
+        projected = self._project_allocation(
+            connection, project.id, exclude_resource_id=exclude_resource_id
+        )
+        self._add_allocation(projected, candidate_spec)
+
+        exceeded = [
+            f"{metric}={projected[metric]}>{limit}"
+            for metric, limit in project.quota.items()
+            if metric in projected and projected[metric] > float(limit)
+        ]
+        if exceeded:
+            raise QuotaExceededError(f"project quota exceeded: {', '.join(exceeded)}")
 
     def create_resource(
         self,
@@ -255,13 +288,14 @@ class SQLiteStore:
     ) -> Resource:
         scope = f"resource:create:{project_id}"
         with self.transaction() as connection:
-            self._require_project(connection, project_id)
+            project = self._require_project(connection, project_id)
             previous = self._idempotent_response(
                 connection, scope, idempotency_key, request_fingerprint
             )
             if previous is not None:
                 return _resource_from_mapping(previous)
 
+            self._enforce_quota(connection, project, spec)
             now = utc_now()
             resource = Resource(
                 id=new_id("res"),
@@ -369,7 +403,14 @@ class SQLiteStore:
                     f"expected generation {expected_generation}, current generation is "
                     f"{current.generation}"
                 )
+            if current.spec.get("target", "simulation") != "simulation" and connection.execute(
+                "SELECT 1 FROM operations WHERE resource_id = ? AND action = 'APPLY' AND state = 'RUNNING'",
+                (resource_id,),
+            ).fetchone():
+                raise ConflictError("a rollout is in progress; wait before submitting another revision")
 
+            project = self._require_project(connection, current.project_id)
+            self._enforce_quota(connection, project, spec, exclude_resource_id=current.id)
             now = utc_now()
             new_generation = current.generation + 1
             connection.execute(
@@ -411,7 +452,11 @@ class SQLiteStore:
             current = _resource_from_row(row)
             if current.state == ResourceState.DELETED:
                 return current
-            if not current.deletion_requested:
+            active_delete = connection.execute(
+                "SELECT 1 FROM operations WHERE resource_id = ? AND action = 'DELETE' AND state IN ('PENDING', 'RUNNING', 'RETRY')",
+                (resource_id,),
+            ).fetchone()
+            if not active_delete:
                 now = utc_now()
                 connection.execute(
                     """
@@ -437,11 +482,27 @@ class SQLiteStore:
         now = utc_now()
         claimed: list[Operation] = []
         with self.transaction() as connection:
+            abandoned = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
+            connection.execute(
+                """UPDATE operations SET state = 'RETRY', attempts = MIN(attempts, 4),
+                   next_attempt_at = ?, updated_at = ?, last_error = 'Previous worker lease expired'
+                   WHERE state = 'RUNNING' AND updated_at < ?""",
+                (now, now, abandoned),
+            )
             rows = connection.execute(
                 """
-                SELECT * FROM operations
-                WHERE state IN (?, ?) AND next_attempt_at <= ? AND attempts < 5
-                ORDER BY created_at, id
+                WITH ready AS (
+                    SELECT queued.*, ROW_NUMBER() OVER (
+                        PARTITION BY resource_id ORDER BY created_at, id
+                    ) AS position
+                    FROM operations queued
+                    WHERE state IN (?, ?) AND next_attempt_at <= ? AND attempts < 5
+                      AND NOT EXISTS (
+                        SELECT 1 FROM operations active
+                        WHERE active.resource_id = queued.resource_id AND active.state = 'RUNNING'
+                      )
+                )
+                SELECT * FROM ready WHERE position = 1 ORDER BY created_at, id
                 LIMIT ?
                 """,
                 (
@@ -482,11 +543,26 @@ class SQLiteStore:
                 )
         return claimed
 
+    def request_inspection(self, resource_id: str) -> None:
+        with self.transaction() as connection:
+            row = connection.execute("SELECT deletion_requested FROM resources WHERE id = ?", (resource_id,)).fetchone()
+            if row is None or row["deletion_requested"]:
+                raise ConflictError("the workload is being deleted")
+            pending = connection.execute(
+                "SELECT 1 FROM operations WHERE resource_id = ? AND action = 'INSPECT' AND state IN ('PENDING', 'RUNNING', 'RETRY')",
+                (resource_id,),
+            ).fetchone()
+            if pending is None:
+                self._enqueue_operation(connection, resource_id, "INSPECT", utc_now())
+
     def mark_operation_succeeded(
-        self, operation: Operation, *, status: Mapping[str, Any]
+        self, operation: Operation, *, status: Mapping[str, Any], generation: int | None = None,
+        skipped: bool = False,
     ) -> None:
         now = utc_now()
         with self.transaction() as connection:
+            if not self._has_operation_lease(connection, operation):
+                return
             resource_row = connection.execute(
                 "SELECT * FROM resources WHERE id = ?", (operation.resource_id,)
             ).fetchone()
@@ -503,20 +579,31 @@ class SQLiteStore:
                 if final_state == ResourceState.DELETED
                 else resource.generation
             )
-            connection.execute(
-                """
-                UPDATE resources
-                SET state = ?, status_json = ?, observed_generation = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    final_state.value,
-                    canonical_json(status),
-                    observed_generation,
-                    now,
-                    resource.id,
-                ),
-            )
+            current = not skipped and (generation is None or generation == resource.generation)
+            if current and operation.action == "INSPECT" and not resource.deletion_requested:
+                state = resource.state
+                if state in {ResourceState.READY, ResourceState.DEGRADED} and isinstance(status.get("healthy"), bool):
+                    state = ResourceState.READY if status["healthy"] else ResourceState.DEGRADED
+                connection.execute(
+                    "UPDATE resources SET state = ?, status_json = ?, updated_at = ? WHERE id = ?",
+                    (state.value, canonical_json({**resource.status, **status, "inspection_error": None}), now, resource.id),
+                )
+            elif current and operation.action != "INSPECT" and (operation.action == "DELETE" or not resource.deletion_requested):
+                status = dict(status)
+                if operation.action == "APPLY" and status.get("provider") in {"docker", "kubernetes"}:
+                    status["last_healthy_spec"] = resource.spec
+                    if resource.observed_generation != resource.generation:
+                        status["previous_healthy_spec"] = resource.status.get("last_healthy_spec")
+                    else:
+                        status["previous_healthy_spec"] = resource.status.get("previous_healthy_spec")
+                connection.execute(
+                    """
+                    UPDATE resources
+                    SET state = ?, status_json = ?, observed_generation = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (final_state.value, canonical_json(status), observed_generation, now, resource.id),
+                )
             connection.execute(
                 """
                 UPDATE operations SET state = ?, last_error = NULL, updated_at = ?
@@ -531,10 +618,10 @@ class SQLiteStore:
                 target_type=resource.kind,
                 target_id=resource.id,
                 outcome="succeeded",
-                details={"operation_id": operation.id, "attempts": operation.attempts},
+                details={"operation_id": operation.id, "attempts": operation.attempts, "superseded": not current},
             )
 
-    def mark_operation_failed(self, operation: Operation, *, error: str) -> None:
+    def mark_operation_failed(self, operation: Operation, *, error: str, generation: int | None = None) -> None:
         now = datetime.now(UTC)
         exhausted = operation.attempts >= 5
         operation_state = (
@@ -542,6 +629,8 @@ class SQLiteStore:
         )
         next_attempt = now + timedelta(seconds=min(2**operation.attempts, 60))
         with self.transaction() as connection:
+            if not self._has_operation_lease(connection, operation):
+                return
             resource_row = connection.execute(
                 "SELECT * FROM resources WHERE id = ?", (operation.resource_id,)
             ).fetchone()
@@ -549,6 +638,7 @@ class SQLiteStore:
                 raise NotFoundError(f"resource not found: {operation.resource_id}")
             resource = _resource_from_row(resource_row)
             status = {
+                **resource.status,
                 "conditions": [
                     {
                         "type": "Ready",
@@ -559,15 +649,20 @@ class SQLiteStore:
                     }
                 ]
             }
-            connection.execute(
-                "UPDATE resources SET state = ?, status_json = ?, updated_at = ? WHERE id = ?",
-                (
-                    ResourceState.FAILED.value,
-                    canonical_json(status),
-                    now.isoformat(),
-                    resource.id,
-                ),
-            )
+            current = generation is None or generation == resource.generation
+            if current and operation.action == "INSPECT" and not resource.deletion_requested:
+                connection.execute(
+                    "UPDATE resources SET status_json = ?, updated_at = ? WHERE id = ?",
+                    (canonical_json({**resource.status, "inspection_error": error[:1000]}), now.isoformat(), resource.id),
+                )
+                operation_state = OperationState.FAILED
+            elif current and (operation.action == "DELETE" or not resource.deletion_requested):
+                connection.execute(
+                    "UPDATE resources SET state = ?, status_json = ?, updated_at = ? WHERE id = ?",
+                    (ResourceState.FAILED.value, canonical_json(status), now.isoformat(), resource.id),
+                )
+            else:
+                operation_state = OperationState.FAILED
             connection.execute(
                 """
                 UPDATE operations
@@ -592,10 +687,17 @@ class SQLiteStore:
                 details={
                     "operation_id": operation.id,
                     "attempts": operation.attempts,
-                    "retry": not exhausted,
+                    "retry": operation_state == OperationState.RETRY,
                     "error": error[:1_000],
                 },
             )
+
+    @staticmethod
+    def _has_operation_lease(connection: sqlite3.Connection, operation: Operation) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM operations WHERE id = ? AND state = 'RUNNING' AND updated_at = ?",
+            (operation.id, operation.updated_at),
+        ).fetchone() is not None
 
     def list_operations(
         self, resource_id: str | None = None, *, limit: int = 100
@@ -693,12 +795,13 @@ class SQLiteStore:
         return events
 
     @staticmethod
-    def _require_project(connection: sqlite3.Connection, project_id: str) -> None:
+    def _require_project(connection: sqlite3.Connection, project_id: str) -> Project:
         row = connection.execute(
-            "SELECT 1 FROM projects WHERE id = ?", (project_id,)
+            "SELECT * FROM projects WHERE id = ?", (project_id,)
         ).fetchone()
         if row is None:
             raise NotFoundError(f"project not found: {project_id}")
+        return _project_from_row(row)
 
     @staticmethod
     def _enqueue_operation(

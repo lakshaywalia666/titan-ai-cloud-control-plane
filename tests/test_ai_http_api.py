@@ -15,6 +15,7 @@ from titan_control.domain import Identity
 
 class AIHTTPTests(unittest.TestCase):
     TOKEN = "this-is-a-long-ai-api-test-token"
+    VIEWER_TOKEN = "this-is-a-long-ai-viewer-test-token"
 
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
@@ -28,6 +29,10 @@ class AIHTTPTests(unittest.TestCase):
                 IdentityRecord(
                     token_sha256=_hash_token(self.TOKEN),
                     identity=Identity("test-admin", ("admin",)),
+                ),
+                IdentityRecord(
+                    token_sha256=_hash_token(self.VIEWER_TOKEN),
+                    identity=Identity("viewer", (), ("local",), (("local", "viewer"),)),
                 ),
             )
         )
@@ -49,11 +54,11 @@ class AIHTTPTests(unittest.TestCase):
         self.temporary_directory.cleanup()
 
     def request(
-        self, path: str, document: object, *, authenticated: bool = True
+        self, path: str, document: object, *, authenticated: bool = True, token: str | None = None
     ) -> tuple[int, object]:
         headers = {"Content-Type": "application/json"}
         if authenticated:
-            headers["Authorization"] = f"Bearer {self.TOKEN}"
+            headers["Authorization"] = f"Bearer {token or self.TOKEN}"
         request = Request(
             f"{self.base_url}{path}",
             data=json.dumps(document).encode("utf-8"),
@@ -79,6 +84,29 @@ class AIHTTPTests(unittest.TestCase):
         self.assertEqual(200, status)
         self.assertEqual("chat.completion", document["object"])
         self.assertEqual("offline", document["titan"]["backend"])
+
+    def test_usage_history_survives_runtime_restart(self) -> None:
+        project = {"project_id": "local"}
+        status, completion = self.request("/v1/chat/completions", {**project, "messages": [{"role": "user", "content": "private prompt"}], "max_tokens": 30})
+        self.assertEqual(200, status, completion)
+        settings = AIHTTPSettings(knowledge_database=str(Path(self.temporary_directory.name) / "knowledge.db"))
+        ledger = runtime_from_environ(settings, {}).gateway.budget_ledger
+        usage = completion["usage"]["total_tokens"]
+        self.assertEqual(usage, ledger.usage("local")["used"])
+        status, history = self.request("/v1/usage/history", project)
+        self.assertEqual(200, status)
+        self.assertEqual(ledger.history("local", 25), history["items"])
+        self.assertEqual(1, len(history["items"]))
+        self.assertNotIn("private prompt", json.dumps(history))
+        self.assertEqual([], ledger.history("other-project", 25))
+
+    def test_project_viewer_can_read_usage_without_spending_tokens(self) -> None:
+        project = {"project_id": "local"}
+        status, _ = self.request("/v1/chat/completions", {**project, "messages": [{"role": "user", "content": "hello"}]}, token=self.VIEWER_TOKEN)
+        self.assertEqual(403, status)
+        status, budget = self.request("/v1/budgets", project, token=self.VIEWER_TOKEN)
+        self.assertEqual(200, status)
+        self.assertEqual(0, budget["used"])
 
     def test_knowledge_ingestion_and_acl_aware_search(self) -> None:
         ingest_status, _ = self.request(

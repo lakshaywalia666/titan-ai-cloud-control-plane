@@ -2,6 +2,9 @@
 
 # dependencies
 /node_modules
+/.pnpm-store/
+/.pnpm-cache/
+/node-compile-cache/
 /.pnp
 .pnp.*
 .yarn/*

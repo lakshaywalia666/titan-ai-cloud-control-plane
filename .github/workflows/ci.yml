@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Compile
-        run: python -m compileall -q src tests
+        run: python -m compileall -q src tests titan_dev.py examples/http-service
       - name: Test
         env:
           PYTHONPATH: src
@@ -88,6 +88,16 @@ jobs:
         env:
           TITAN_ADMIN_TOKEN: ci-only-validation-token-00000000
         run: docker compose config --quiet
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Verify a real Docker deployment, failed update, rollback and cleanup
+        env:
+          PYTHONPATH: src
+          TITAN_TEST_DOCKER: '1'
+        run: |
+          docker build --tag titan-sample:local examples/http-service
+          python -m unittest discover -s tests -p test_deployment_features.py -v
 
   portal:
     name: Portal / typecheck, lint and render
@@ -144,6 +154,7 @@ jobs:
         run: |
           set -euo pipefail
           bash -n infrastructure/opentofu/scripts/cloud-smoke.sh
+          bash -n infrastructure/opentofu/scripts/cloud-run-preview.sh
           sed \
             -e 's|${titan_image}|ghcr.io/example/titan@sha256:0000000000000000000000000000000000000000000000000000000000000000|g' \
             -e 's|$${|${|g' \

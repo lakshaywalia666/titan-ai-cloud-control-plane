@@ -18,11 +18,14 @@ class ResourceProvider(Protocol):
 
     def delete(self, resource: Resource) -> Mapping[str, Any]: ...
 
+    def inspect(self, resource: Resource) -> Mapping[str, Any]: ...
+
 
 class LocalResourceProvider:
     """Deterministic provider used for local development and control-loop tests."""
 
     def apply(self, resource: Resource) -> Mapping[str, Any]:
+        self._require_simulation(resource)
         if resource.spec.get("simulate_failure"):
             raise ProviderError("simulated provider failure")
         return {
@@ -40,6 +43,7 @@ class LocalResourceProvider:
         }
 
     def delete(self, resource: Resource) -> Mapping[str, Any]:
+        self._require_simulation(resource)
         if resource.spec.get("simulate_delete_failure"):
             raise ProviderError("simulated provider deletion failure")
         return {
@@ -53,6 +57,14 @@ class LocalResourceProvider:
                 }
             ],
         }
+
+    @staticmethod
+    def _require_simulation(resource: Resource) -> None:
+        if resource.spec.get("target", "simulation") != "simulation":
+            raise ProviderError("a configured deployment worker must process this resource")
+
+    def inspect(self, resource: Resource) -> Mapping[str, Any]:
+        raise ProviderError("simulation does not expose workload logs")
 
     @staticmethod
     def _endpoint(resource: Resource) -> str | None:
@@ -78,13 +90,16 @@ class Reconciler:
         succeeded = 0
         failed = 0
         for operation in operations:
+            resource = self.store.get_resource(operation.resource_id)
             try:
-                resource = self.store.get_resource(operation.resource_id)
-                status = self._execute(operation, resource)
-                self.store.mark_operation_succeeded(operation, status=status)
+                skipped = (resource.deletion_requested and operation.action != "DELETE") or (
+                    operation.action == "APPLY" and resource.observed_generation == resource.generation
+                )
+                status = {} if skipped else self._execute(operation, resource)
+                self.store.mark_operation_succeeded(operation, status=status, generation=resource.generation, skipped=skipped)
                 succeeded += 1
             except Exception as error:
-                self.store.mark_operation_failed(operation, error=str(error))
+                self.store.mark_operation_failed(operation, error=str(error), generation=resource.generation)
                 failed += 1
         return ReconcileSummary(
             claimed=len(operations), succeeded=succeeded, failed=failed
@@ -97,5 +112,7 @@ class Reconciler:
             return self.provider.apply(resource)
         if operation.action == "DELETE":
             return self.provider.delete(resource)
+        if operation.action == "INSPECT":
+            return self.provider.inspect(resource)
         raise ProviderError(f"unsupported operation action: {operation.action}")
 

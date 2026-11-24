@@ -9,6 +9,7 @@ import os
 import time
 from base64 import b64decode, urlsafe_b64encode
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Mapping, Protocol
 
 from titan_control.domain import Identity
@@ -222,6 +223,11 @@ def authenticator_from_environ(
                 audience=source.get("TITAN_JWT_AUDIENCE", "titan"),
             )
         )
+    team_database = source.get("TITAN_TEAM_DATABASE", "")
+    if team_database:
+        from titan_control.teams import TeamDirectory
+
+        authenticators.append(TeamDirectory(Path(team_database)))
     return CompositeAuthenticator(tuple(authenticators))
 
 

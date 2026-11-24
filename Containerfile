@@ -3,6 +3,7 @@ FROM ${PYTHON_IMAGE}
 
 LABEL org.opencontainers.image.title="TITAN AI Control Plane" \
       org.opencontainers.image.description="Zero-cost-first AI-native control plane" \
+      org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="0.1.0"
 
 ARG TITAN_UID=10001
@@ -20,6 +21,7 @@ RUN groupadd --gid "${TITAN_GID}" titan \
 WORKDIR /opt/titan
 COPY --chown=titan:titan src ./src
 COPY --chown=titan:titan VERSION ./VERSION
+COPY --chown=titan:titan LICENSE ./LICENSE
 
 USER titan:titan
 

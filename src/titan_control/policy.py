@@ -31,7 +31,7 @@ class PolicyEngine:
     def decide(
         self, identity: Identity, action: str, project_id: str | None = None
     ) -> PolicyDecision:
-        roles = set(identity.roles)
+        roles = identity.roles_for(project_id)
 
         if "admin" in roles:
             return PolicyDecision(True, "admin role")

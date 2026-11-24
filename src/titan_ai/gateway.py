@@ -65,11 +65,14 @@ class BudgetLedger:
         self._used: dict[str, int] = {}
         self._lock = threading.Lock()
 
-    def reserve(self, project_id: str, tokens: int) -> None:
+    def limit(self, project_id: str) -> int:
+        return self._limits.get(project_id, self._limits.get("*", 0))
+
+    def reserve(self, project_id: str, tokens: int) -> str | None:
         if tokens < 0:
             raise ValueError("token reservation must be non-negative")
         with self._lock:
-            limit = self._limits.get(project_id, 0)
+            limit = self.limit(project_id)
             used = self._used.get(project_id, 0)
             if used + tokens > limit:
                 raise TokenBudgetExceeded(
@@ -77,16 +80,23 @@ class BudgetLedger:
                     f"requested={tokens}, remaining={max(limit - used, 0)}"
                 )
             self._used[project_id] = used + tokens
+        return None
 
-    def refund(self, project_id: str, tokens: int) -> None:
+    def refund(self, project_id: str, tokens: int, *, reservation_id: str | None = None) -> None:
         with self._lock:
             self._used[project_id] = max(self._used.get(project_id, 0) - tokens, 0)
 
     def usage(self, project_id: str) -> dict[str, int]:
         with self._lock:
             used = self._used.get(project_id, 0)
-            limit = self._limits.get(project_id, 0)
+            limit = self.limit(project_id)
         return {"used": used, "limit": limit, "remaining": max(limit - used, 0)}
+
+    def settle(self, project_id: str, reserved: int, reservation_id: str | None, response: GenerateResponse) -> None:
+        self.refund(project_id, reserved - response.usage.total_tokens, reservation_id=reservation_id)
+
+    def history(self, project_id: str, limit: int) -> list[dict[str, Any]]:
+        return []
 
 
 class RequestRateLimiter:
@@ -158,7 +168,7 @@ class AIGateway:
         # request must never consume another tenant's budget.
         candidates = self._candidate_routes(project_id, request)
         reservation = _reservation_input_tokens(request.messages) + request.max_output_tokens
-        self.budget_ledger.reserve(project_id, reservation)
+        reservation_id = self.budget_ledger.reserve(project_id, reservation)
         reservation_open = True
         try:
             last_error: Exception | None = None
@@ -172,9 +182,6 @@ class AIGateway:
                     backend_response = route.backend.generate(request, correlation_id)
                     _validate_backend_response(backend_response, request, reservation)
                     self._record_success(route.name)
-                    unused_reservation = reservation - backend_response.usage.total_tokens
-                    self.budget_ledger.refund(project_id, unused_reservation)
-                    reservation_open = False
                     cost = (
                         backend_response.usage.input_tokens
                         * route.input_cost_per_million
@@ -183,7 +190,7 @@ class AIGateway:
                         * route.output_cost_per_million
                         / 1_000_000
                     )
-                    return GenerateResponse(
+                    response = GenerateResponse(
                         text=backend_response.text,
                         model=backend_response.model,
                         backend=route.name,
@@ -192,6 +199,9 @@ class AIGateway:
                         correlation_id=correlation_id,
                         fallback_used=index > 0,
                     )
+                    self.budget_ledger.settle(project_id, reservation, reservation_id, response)
+                    reservation_open = False
+                    return response
                 except (BackendUnavailable, InvalidModelResponse, TimeoutError, OSError) as error:
                     last_error = error
                     self._record_failure(route.name)
@@ -201,12 +211,12 @@ class AIGateway:
             )
         finally:
             if reservation_open:
-                self.budget_ledger.refund(project_id, reservation)
+                self.budget_ledger.refund(project_id, reservation, reservation_id=reservation_id)
 
     def _candidate_routes(
         self, project_id: str, request: GenerateRequest
     ) -> list[Route]:
-        allowed = set(self.allowed_models.get(project_id, ()))
+        allowed = set(self.allowed_models.get(project_id, self.allowed_models.get("*", ())))
         if not allowed:
             raise ModelAccessDenied(f"project {project_id} has no permitted models")
 

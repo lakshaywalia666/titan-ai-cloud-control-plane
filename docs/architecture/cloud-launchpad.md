@@ -10,6 +10,11 @@ It is a planner, not a cloud account vending machine. This phase does not receiv
 credentials, apply infrastructure, promise free-tier eligibility, or invent a dollar
 estimate. Those boundaries make it useful for learning without quietly creating cost.
 
+Eligible stateless Google Cloud plans provide inputs for the separate **Cloud Run
+workload preview** workflow. It requires an approved GitHub environment, deploys
+one private service, checks its HTTPS endpoint, and verifies removal. See the
+[preview setup](../learning/deployments.md#run-a-private-cloud-run-preview).
+
 ## End-to-end flow
 
 ```mermaid

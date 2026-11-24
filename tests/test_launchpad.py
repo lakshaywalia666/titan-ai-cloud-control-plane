@@ -94,6 +94,15 @@ class RecommendationEngineTests(unittest.TestCase):
         self.assertEqual("PROTOTYPE_DRY_RUN", plan["iac"]["implementation_status"])
         self.assertTrue(plan["iac"]["variables"]["enable_postgresql"])
         self.assertTrue(plan["iac"]["variables"]["enable_object_storage"])
+        self.assertIsNone(plan["cloud_run_preview"])
+
+    def test_stateless_gcp_plan_exports_preview_workflow_inputs(self) -> None:
+        assessment = self.engine.analyze(workload(database="none", object_storage=False))
+        plan = self.engine.create_plan(assessment, "gcp")
+        self.assertEqual("cloud-run-preview.yml", plan["cloud_run_preview"]["workflow"])
+        self.assertEqual(IMAGE, plan["cloud_run_preview"]["inputs"]["image"])
+        self.assertNotIn("confirmation", plan["cloud_run_preview"]["inputs"])
+        self.assertIsNone(self.engine.create_plan(assessment, "aws")["cloud_run_preview"])
 
     def test_restricted_worker_is_blocked_without_duplicate_messages(self) -> None:
         assessment = self.engine.analyze(

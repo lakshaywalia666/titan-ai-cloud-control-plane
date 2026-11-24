@@ -15,7 +15,6 @@ from urllib.parse import urlsplit
 from titan_ai.gateway import (
     AIGateway,
     BackendUnavailable,
-    BudgetLedger,
     DeterministicBackend,
     GatewayError,
     ModelAccessDenied,
@@ -27,6 +26,7 @@ from titan_ai.gateway import (
 )
 from titan_ai.knowledge import AccessControl, KnowledgeError, KnowledgeStore
 from titan_ai.models import ChatMessage, GenerateRequest
+from titan_ai.usage import SQLiteBudgetLedger
 from titan_api.server import select_request_id
 from titan_control.auth import AuthenticationError, Authenticator
 from titan_control.domain import Identity
@@ -139,6 +139,7 @@ def runtime_from_environ(
         "TITAN_AI_TOKEN_BUDGETS_JSON",
     )
     budgets = {str(key): int(value) for key, value in budgets_document.items()}
+    usage_database = source.get("TITAN_AI_USAGE_DATABASE", str(Path(settings.knowledge_database).with_suffix(".usage.sqlite3")))
     request_limits_document = _json_object(
         source.get("TITAN_AI_REQUEST_LIMITS_JSON", "{}"),
         "TITAN_AI_REQUEST_LIMITS_JSON",
@@ -147,7 +148,7 @@ def runtime_from_environ(
         gateway=AIGateway(
             routes=tuple(routes),
             allowed_models=allowed,
-            budget_ledger=BudgetLedger(budgets),
+            budget_ledger=SQLiteBudgetLedger(Path(usage_database), budgets),
             rate_limiter=RequestRateLimiter(
                 {str(key): int(value) for key, value in request_limits_document.items()},
                 default_limit=int(source.get("TITAN_AI_DEFAULT_REQUESTS_PER_MINUTE", "60")),
@@ -263,6 +264,8 @@ def create_handler(
             if path == "/v1/chat/completions" and self.command == "POST":
                 project_id = str(document.get("project_id", "local"))
                 _authorize_project(identity, project_id)
+                if identity.project_roles and "developer" not in identity.roles_for(project_id):
+                    raise ModelAccessDenied("model generation requires a project developer")
                 raw_messages = document.get("messages")
                 if not isinstance(raw_messages, list):
                     raise _RequestError(422, "INVALID_MESSAGES", "messages must be an array")
@@ -307,11 +310,13 @@ def create_handler(
             if path == "/v1/knowledge/documents" and self.command == "POST":
                 project_id = str(document.get("project_id", "local"))
                 _authorize_project(identity, project_id)
+                if identity.project_roles and "developer" not in identity.roles_for(project_id):
+                    raise ModelAccessDenied("knowledge ingestion requires a project developer")
                 acl_document = document.get("acl", {})
                 if not isinstance(acl_document, dict):
                     raise _RequestError(422, "INVALID_ACL", "acl must be an object")
                 result = runtime.knowledge.upsert_document(
-                    knowledge_base_id=str(document.get("knowledge_base_id", "")),
+                    knowledge_base_id=_knowledge_scope(project_id, document),
                     source_id=str(document.get("source_id", "")),
                     content=str(document.get("content", "")),
                     acl=AccessControl(
@@ -330,13 +335,17 @@ def create_handler(
             if path == "/v1/knowledge/search" and self.command == "POST":
                 project_id = str(document.get("project_id", "local"))
                 _authorize_project(identity, project_id)
-                chunks = runtime.knowledge.retrieve(
-                    knowledge_base_id=str(document.get("knowledge_base_id", "")),
+                scope = _knowledge_scope(project_id, document)
+                query = dict(
                     query=str(document.get("query", "")),
                     subject=identity.subject,
                     project_id=project_id,
                     limit=int(document.get("limit", 5)),
                 )
+                chunks = runtime.knowledge.retrieve(knowledge_base_id=scope, **query)
+                if not chunks and project_id != "local" and not identity.project_roles:
+                    # Existing static identities retain ACL-filtered reads of legacy bases.
+                    chunks = runtime.knowledge.retrieve(knowledge_base_id=str(document["knowledge_base_id"]), **query)
                 return 200, {
                     "items": [
                         {
@@ -353,6 +362,14 @@ def create_handler(
                 project_id = str(document.get("project_id", "local"))
                 _authorize_project(identity, project_id)
                 return 200, runtime.gateway.budget_ledger.usage(project_id)
+
+            if path == "/v1/usage/history" and self.command == "POST":
+                project_id = str(document.get("project_id", "local"))
+                _authorize_project(identity, project_id)
+                limit = document.get("limit", 25)
+                if type(limit) is not int or not 1 <= limit <= 100:
+                    raise _RequestError(422, "INVALID_LIMIT", "limit must be between 1 and 100")
+                return 200, {"items": runtime.gateway.budget_ledger.history(project_id, limit)}
 
             raise _RequestError(404, "NOT_FOUND", "The requested endpoint does not exist")
 
@@ -440,6 +457,13 @@ class _RequestError(RuntimeError):
 def _authorize_project(identity: Identity, project_id: str) -> None:
     if "admin" not in identity.roles and project_id not in identity.project_ids:
         raise ModelAccessDenied(f"identity cannot access project {project_id}")
+
+
+def _knowledge_scope(project_id: str, document: Mapping[str, Any]) -> str:
+    name = str(document.get("knowledge_base_id", ""))
+    if not name.strip() or name.startswith("project:") or len(name) > 128:
+        raise _RequestError(422, "INVALID_KNOWLEDGE_BASE", "use a knowledge base name of 1–128 characters without the reserved project: prefix")
+    return name if project_id == "local" else f"project:{len(project_id)}:{project_id}:{name}"
 
 
 def _require_body(body: Mapping[str, Any] | None) -> Mapping[str, Any]:

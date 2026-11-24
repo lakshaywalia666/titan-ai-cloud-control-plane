@@ -1,23 +1,20 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import AIPlayground from "./ai-playground";
+import { apiHeaders, apiRequest, readJson, type Connection } from "./api-client";
+import Deployments, { type Resource } from "./deployments";
 import Launchpad from "./launchpad";
+import TeamAccess from "./team-access";
 
 type Project = { id: string; name: string; quota?: Record<string, number> };
-type Resource = {
-  id: string;
-  project_id: string;
-  name: string;
-  kind: string;
-  state: string;
-  generation: number;
-  observed_generation: number;
-  spec: Record<string, unknown>;
-  status: Record<string, unknown>;
-};
 type Operation = { id: string; resource_id: string; action: string; state: string; attempts: number; updated_at: string };
 type AuditEvent = { id: string; actor: string; action: string; outcome: string; created_at: string };
-type Connection = { controlUrl: string; aiUrl: string; launchpadUrl: string; token: string };
+type User = { roles: string[]; project_roles: Record<string, string> };
+type Capabilities = { deployment_targets: string[]; teams: boolean };
+const demoCapabilities = { deployment_targets: ["simulation"], teams: false };
+const loginStorageKey = "titan-oidc-flow";
 
 const resourceTemplates: Record<string, string> = {
   service: '{"image":"ghcr.io/example/support-api:0.1.0","replicas":1,"port":8080}',
@@ -49,14 +46,13 @@ const demoAudit: AuditEvent[] = [
   { id: "evt_2", actor: "bootstrap-admin", action: "resource:create", outcome: "allowed", created_at: "2026-08-16T09:30:55Z" },
 ];
 
-function apiHeaders(connection: Connection, includeBody = false): HeadersInit {
-  return { Authorization: `Bearer ${connection.token}`, ...(includeBody ? { "Content-Type": "application/json" } : {}) };
-}
-
-async function readJson<T>(response: Response): Promise<T> {
-  const document = await response.json();
-  if (!response.ok) throw new Error(document?.error?.message ?? `Request failed with ${response.status}`);
-  return document as T;
+function apiUrl(value: FormDataEntryValue | null): string {
+  const url = new URL(String(value));
+  const local = url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]";
+  if (url.username || url.password || url.hash || url.search || (url.protocol !== "https:" && !(url.protocol === "http:" && local))) {
+    throw new Error("Use HTTPS for remote API URLs or HTTP on loopback.");
+  }
+  return url.href.replace(/\/$/, "");
 }
 
 function displayTime(value: string): string {
@@ -64,15 +60,17 @@ function displayTime(value: string): string {
   return Number.isNaN(date.valueOf()) ? "--:--" : date.toISOString().slice(11, 16) + " UTC";
 }
 
-export default function CommandCenter() {
+export default function CommandCenter({ demoOnly = false }: { demoOnly?: boolean }) {
   const [connection, setConnection] = useState<Connection | null>(null);
+  const [user, setUser] = useState<User>({ roles: [], project_roles: {} });
+  const [capabilities, setCapabilities] = useState<Capabilities>(demoCapabilities);
   const [projects, setProjects] = useState<Project[]>(demoProjects);
   const [selectedProject, setSelectedProject] = useState(demoProjects[0].id);
   const [resources, setResources] = useState<Resource[]>(demoResources);
   const [operations, setOperations] = useState<Operation[]>(demoOperations);
   const [audit, setAudit] = useState<AuditEvent[]>(demoAudit);
   const [budget, setBudget] = useState({ used: 38200, limit: 100000, remaining: 61800 });
-  const [activeView, setActiveView] = useState("overview");
+  const [activeView, setActiveView] = useState(demoOnly ? "deployments" : "overview");
   const [connectOpen, setConnectOpen] = useState(false);
   const [resourceOpen, setResourceOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
@@ -88,7 +86,11 @@ export default function CommandCenter() {
     setBusy(true);
     setError("");
     try {
-      const projectDocument = await readJson<{ items: Project[] }>(await fetch(`${target.controlUrl}/v1/projects`, { headers: apiHeaders(target) }));
+      const [projectDocument, nextUser, nextCapabilities] = await Promise.all([
+        apiRequest<{ items: Project[] }>(target, "controlUrl", "/v1/projects"),
+        apiRequest<User>(target, "controlUrl", "/v1/me"),
+        apiRequest<Capabilities>(target, "controlUrl", "/v1/capabilities"),
+      ]);
       const nextProjects = projectDocument.items;
       const projectId = nextProjects.some((project) => project.id === selectedProject) ? selectedProject : nextProjects[0]?.id ?? "";
       const resourceBatches = await Promise.all(nextProjects.map(async (project) => {
@@ -101,9 +103,12 @@ export default function CommandCenter() {
       ]);
       let nextBudget = { used: 0, limit: 0, remaining: 0 };
       if (projectId) {
-        const response = await fetch(`${target.aiUrl}/v1/budgets`, { method: "POST", headers: apiHeaders(target, true), body: JSON.stringify({ project_id: projectId }) });
-        if (response.ok) nextBudget = await response.json();
+        nextBudget = await apiRequest<typeof nextBudget>(target, "aiUrl", "/v1/budgets", {
+          method: "POST", body: { project_id: projectId },
+        }).catch(() => nextBudget);
       }
+      setUser(nextUser);
+      setCapabilities(nextCapabilities);
       setProjects(nextProjects);
       setSelectedProject(projectId);
       setResources(resourceBatches.flat());
@@ -122,23 +127,39 @@ export default function CommandCenter() {
 
   const automaticConnectionAttempted = useRef(false);
   useEffect(() => {
-    if (automaticConnectionAttempted.current) return;
+    if (demoOnly || automaticConnectionAttempted.current) return;
     automaticConnectionAttempted.current = true;
-    // This file is generated outside the repository and mounted only into the
-    // isolated local portfolio stack. No credentials are built into the image.
-    void fetch("/demo-connection.json", { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) return;
-      const target = await response.json() as Connection;
-      setProjects([]); setResources([]); setOperations([]); setAudit([]);
-      setNotice("Connecting to the local sample environment");
+    const params = new URLSearchParams(window.location.search);
+    async function restoreConnection() {
+      let target: Connection;
+      if (params.has("code") || params.has("state") || params.has("error")) {
+        const stored = window.sessionStorage.getItem(loginStorageKey);
+        window.sessionStorage.removeItem(loginStorageKey);
+        window.history.replaceState(null, "", window.location.pathname);
+        if (!stored) throw new Error("Start team sign-in from this browser tab.");
+        const pending = JSON.parse(stored) as Omit<Connection, "token"> & { state: string };
+        if (pending.state !== params.get("state") || !params.get("code")) throw new Error("Team sign-in did not complete. Start again from Connect.");
+        const result = await readJson<{ token: string }>(await fetch(`${pending.controlUrl}/v1/auth/exchange`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: params.get("code"), state: pending.state }),
+        }));
+        target = { ...pending, token: result.token };
+      } else {
+        // Only the isolated local portfolio stack supplies a connection file.
+        const response = await fetch("/demo-connection.json", { cache: "no-store" });
+        if (!response.ok) return;
+        target = await response.json() as Connection;
+        if (!target.controlUrl || !target.aiUrl || !target.launchpadUrl || !target.token) return;
+      }
       await refresh(target);
       setConnection(target);
-    }).catch(() => setError("The local demo connection is unavailable. Use Connect to choose your APIs."));
-  }, [refresh]);
+    }
+    void restoreConnection().catch((problem: Error) => setError(problem.message));
+  }, [demoOnly, refresh]);
 
   useEffect(() => {
     if (!connection) return;
-    const timer = window.setInterval(() => void refresh(connection), 15000);
+    const timer = window.setInterval(() => void refresh(connection).catch(() => {}), 5000);
     return () => window.clearInterval(timer);
   }, [connection, refresh]);
 
@@ -146,18 +167,42 @@ export default function CommandCenter() {
   const pendingOperations = operations.filter((operation) => !["SUCCEEDED", "FAILED"].includes(operation.state));
   const failedResources = resources.filter((resource) => resource.state === "FAILED");
   const budgetPercent = budget.limit ? Math.min(100, Math.round((budget.used / budget.limit) * 100)) : 0;
+  const canCreateProject = !connection || user.roles.includes("admin");
+  const operator = user.roles.some((role) => role === "admin" || role === "platform_operator");
+  const canDeploy = !connection || operator || user.roles.includes("developer") || user.project_roles[selectedProject] === "developer";
+  const canManageTeam = Boolean(connection && capabilities.teams && canCreateProject);
 
   async function connect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const target = { controlUrl: String(form.get("controlUrl") ?? "").replace(/\/$/, ""), aiUrl: String(form.get("aiUrl") ?? "").replace(/\/$/, ""), launchpadUrl: String(form.get("launchpadUrl") ?? "").replace(/\/$/, ""), token: String(form.get("token") ?? "") };
     try {
+      const endpoints = { controlUrl: apiUrl(form.get("controlUrl")), aiUrl: apiUrl(form.get("aiUrl")), launchpadUrl: apiUrl(form.get("launchpadUrl")) };
+      if ((event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "oidc") {
+        const login = await readJson<{ url: string; state: string }>(await fetch(`${endpoints.controlUrl}/v1/auth/start`, { method: "POST" }));
+        if (new URL(login.url).protocol !== "https:") throw new Error("Identity provider sign-in requires HTTPS.");
+        window.sessionStorage.setItem(loginStorageKey, JSON.stringify({ ...endpoints, state: login.state }));
+        window.location.assign(login.url);
+        return;
+      }
+      const target = { ...endpoints, token: String(form.get("token") ?? "") };
       await refresh(target);
       setConnection(target);
       setConnectOpen(false);
-    } catch {
-      // Error state is rendered in the connection dialog.
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "Connection failed");
     }
+  }
+
+  async function disconnect() {
+    if (connection?.token.startsWith("titan_")) {
+      await apiRequest(connection, "controlUrl", "/v1/auth/logout", { method: "POST" }).catch(() => {});
+    }
+    window.location.reload();
+  }
+
+  function simulateDeployment(name: string, spec: Resource["spec"]) {
+    const resource: Resource = { id: `res_${crypto.randomUUID()}`, project_id: selectedProject, name, kind: "service", state: "READY", generation: 1, observed_generation: 1, spec, status: { provider: "simulation" } };
+    setResources((current) => [...current, resource]);
   }
 
   async function createProject(event: FormEvent<HTMLFormElement>) {
@@ -227,32 +272,34 @@ export default function CommandCenter() {
     }
   }
 
-  const views = [["overview", "01", "Overview"], ["resources", "02", "Resources"], ["operations", "03", "Operations"], ["security", "04", "Security"], ["launchpad", "05", "Launchpad"]];
+  const views = [["overview", "Overview"], ["deployments", "Deployments"], ["resources", "Resources"], ["operations", "Operations"], ["ai", "AI playground"], ["launchpad", "Launchpad"], ["security", "Security"]];
+  if (canManageTeam) views.push(["team", "Team access"]);
 
   return (
     <main className="shell">
       <aside className="rail">
         <div className="brand-mark">T</div>
         <nav aria-label="Primary navigation">
-          {views.map(([view, number, label]) => <button className={`rail-link ${activeView === view ? "active" : ""}`} type="button" aria-label={label} onClick={() => setActiveView(view)} key={view}>{number}</button>)}
+          {views.map(([view, label]) => <button className={`rail-link ${activeView === view ? "active" : ""}`} type="button" aria-current={activeView === view ? "page" : undefined} onClick={() => setActiveView(view)} key={view}>{label}</button>)}
         </nav>
         <span className={`rail-status ${connection ? "live" : "demo"}`} title={connection ? "Live control plane" : "Demo mode"} />
       </aside>
 
       <section className="workspace" id="overview">
         <header className="topbar">
-          <div><p className="eyebrow">TITAN AI Control Plane / {activeView === "launchpad" ? "multi-cloud planning" : projects.find((item) => item.id === selectedProject)?.name ?? "no project"}</p><h1>{activeView === "overview" ? "Command center" : activeView === "launchpad" ? "Cloud launchpad" : activeView}</h1></div>
+          <div><p className="eyebrow">TITAN AI Control Plane / {demoOnly ? "public demo" : projects.find((item) => item.id === selectedProject)?.name ?? "no project"}</p><h1>{activeView === "overview" ? "Command center" : activeView === "launchpad" ? "Cloud launchpad" : views.find(([view]) => view === activeView)?.[1]}</h1></div>
           <div className="top-actions">
-            <button className="health-pill" type="button" onClick={() => setConnectOpen(true)}><i className={connection ? "connected" : ""} /> {connection ? "Live control plane" : "Demo mode · connect"}</button>
-            {activeView !== "launchpad" && <button className="primary-button" type="button" onClick={() => setResourceOpen(true)}>Create resource</button>}
+            {demoOnly ? <span className="health-pill">Simulated workspace</span> : <button className="health-pill" type="button" onClick={() => setConnectOpen(true)}><i className={connection ? "connected" : ""} /> {connection ? "Live control plane" : "Connect Titan APIs"}</button>}
+            {!connection && !demoOnly && <Link className="quiet-button" href="/demo">Public demo</Link>}
+            {canDeploy && (activeView === "overview" || activeView === "resources") && <button className="primary-button" type="button" onClick={() => setResourceOpen(true)}>Create resource</button>}
           </div>
         </header>
 
         {activeView !== "launchpad" && <div className="context-bar">
           <label>Project<select value={selectedProject} onChange={(event) => setSelectedProject(event.target.value)}>{projects.map((project) => <option value={project.id} key={project.id}>{project.name}</option>)}</select></label>
-          <button className="quiet-button" type="button" onClick={() => setProjectOpen(true)}>+ New project</button>
+          {canCreateProject && <button className="quiet-button" type="button" onClick={() => setProjectOpen(true)}>+ New project</button>}
           <span>{busy ? "Synchronizing…" : `${notice} · ${lastRefresh ? lastRefresh.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "preview ready"}`}</span>
-          <button className="quiet-button" type="button" disabled={busy || !connection} onClick={() => connection && refresh(connection)}>Refresh</button>
+          <button className="quiet-button" type="button" disabled={busy || !connection} onClick={() => connection && void refresh(connection).catch(() => {})}>Refresh</button>
         </div>}
         {error && <div className="error-banner" role="alert">{error}<button type="button" onClick={() => setError("")}>Dismiss</button></div>}
 
@@ -277,7 +324,7 @@ export default function CommandCenter() {
               <p className="autonomy-copy">Titan SRE can investigate and recommend. Production changes require explicit approval.</p>
               <div className="policy-track" aria-label="Autonomy level 1 of 5">{[0, 1, 2, 3, 4, 5].map((level) => <span className={level <= 1 ? "filled" : ""} key={level}>{level}</span>)}</div>
               <div className="agent-event"><span className="event-time">POLICY</span><p><strong>Read-only investigation enabled</strong><br />No autonomous mutation authority</p></div>
-              <button className="panel-action" type="button" onClick={reconcile} disabled={busy}>Run reconciliation</button>
+              {(!connection || (operator && capabilities.deployment_targets.length === 1)) && <button className="panel-action" type="button" onClick={reconcile} disabled={busy}>Run reconciliation</button>}
             </article>
           </section>
         </>}
@@ -293,9 +340,30 @@ export default function CommandCenter() {
           <div className="audit-strip">{audit.slice(0, 5).map((event) => <div key={event.id}><span>{displayTime(event.created_at)}</span><strong>{event.actor}</strong><em>{event.action}</em><b className={event.outcome}>{event.outcome}</b></div>)}</div>
         </section>}
         {activeView === "launchpad" && <Launchpad connection={connection ? { launchpadUrl: connection.launchpadUrl, token: connection.token } : null} />}
+        {activeView === "deployments" && <Deployments key={capabilities.deployment_targets.join(",")} connection={connection} targets={capabilities.deployment_targets} projectId={selectedProject} resources={resources.filter((item) => item.project_id === selectedProject)} canCreateProject={canCreateProject} canDeploy={canDeploy} refresh={refresh} simulate={simulateDeployment} />}
+        {activeView === "ai" && <AIPlayground key={selectedProject} connection={connection} projectId={selectedProject} canGenerate={user.project_roles[selectedProject] !== "viewer"} />}
+        {activeView === "team" && connection && canManageTeam && (selectedProject ? <TeamAccess key={selectedProject} connection={connection} projectId={selectedProject} /> : <p>Create a project to manage team access.</p>)}
       </section>
 
-      {connectOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setConnectOpen(false)}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="connect-title"><p className="eyebrow">Local secure session</p><h2 id="connect-title">Connect Titan APIs</h2><p className="modal-copy">The token stays in memory and is cleared when this page reloads. Default URLs are localhost-only.</p><form onSubmit={connect}><label>Control API<input name="controlUrl" type="url" defaultValue="http://localhost:8090" required /></label><label>AI API<input name="aiUrl" type="url" defaultValue="http://localhost:8100" required /></label><label>Launchpad API<input name="launchpadUrl" type="url" defaultValue="http://localhost:8300" required /></label><label>Admin token<input name="token" type="password" minLength={24} autoComplete="off" required /></label><div className="modal-actions"><button className="quiet-button" type="button" onClick={() => setConnectOpen(false)}>Cancel</button><button className="primary-button" type="submit" disabled={busy}>Connect</button></div></form></section></div>}
+      {connectOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setConnectOpen(false)}>
+        <section className="modal" role="dialog" aria-modal="true" aria-labelledby="connect-title">
+          <h2 id="connect-title">Connect Titan APIs</h2>
+          <p className="modal-copy">Sign in with your team identity provider or enter a Titan bearer token. The token stays in this tab’s memory.</p>
+          {error && <p className="error-banner" role="alert">{error}</p>}
+          <form onSubmit={connect}>
+            <label>Control API<input name="controlUrl" type="url" defaultValue={connection?.controlUrl ?? "http://127.0.0.1:8090"} required /></label>
+            <label>AI API<input name="aiUrl" type="url" defaultValue={connection?.aiUrl ?? "http://127.0.0.1:8100"} required /></label>
+            <label>Launchpad API<input name="launchpadUrl" type="url" defaultValue={connection?.launchpadUrl ?? "http://127.0.0.1:8300"} required /></label>
+            <label>Bearer token<input name="token" type="password" minLength={24} autoComplete="off" required /></label>
+            <div className="modal-actions">
+              <button className="quiet-button" type="button" onClick={() => setConnectOpen(false)}>Cancel</button>
+              {connection && <button className="quiet-button" type="button" onClick={() => void disconnect()}>Disconnect</button>}
+              <button className="primary-button" type="submit" disabled={busy}>Connect</button>
+              <button className="quiet-button" type="submit" value="oidc" formNoValidate disabled={busy}>Team sign-in</button>
+            </div>
+          </form>
+        </section>
+      </div>}
       {projectOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setProjectOpen(false)}><section className="modal compact" role="dialog" aria-modal="true" aria-labelledby="project-title"><p className="eyebrow">Isolation boundary</p><h2 id="project-title">Create project</h2><form onSubmit={createProject}><label>Project name<input name="name" pattern="[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?" placeholder="learning-lab" required /></label><div className="modal-actions"><button className="quiet-button" type="button" onClick={() => setProjectOpen(false)}>Cancel</button><button className="primary-button" type="submit">Create</button></div></form></section></div>}
       {resourceOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setResourceOpen(false)}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="resource-title"><p className="eyebrow">Desired state</p><h2 id="resource-title">Create resource</h2><form onSubmit={createResource}><label>Name<input name="name" pattern="[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?" placeholder="support-api" required /></label><label>Kind<select name="kind" value={resourceKind} onChange={(event) => { const kind = event.target.value; setResourceKind(kind); setResourceSpec(resourceTemplates[kind]); }}><option value="service">Service</option><option value="database">Database</option><option value="model">Model</option><option value="knowledge_base">Knowledge base</option><option value="agent">Agent</option><option value="job">Job</option></select></label><label>Specification<textarea name="spec" value={resourceSpec} onChange={(event) => setResourceSpec(event.target.value)} rows={5} spellCheck={false} required /></label><div className="modal-actions"><button className="quiet-button" type="button" onClick={() => setResourceOpen(false)}>Cancel</button><button className="primary-button" type="submit" disabled={busy}>Submit desired state</button></div></form></section></div>}
     </main>

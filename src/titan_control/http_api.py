@@ -14,7 +14,9 @@ from urllib.parse import parse_qs, urlsplit
 
 from titan_api.server import select_request_id
 from titan_control.auth import AuthenticationError, Authenticator
+from titan_control.deployment import DeploymentSettings
 from titan_control.domain import Identity
+from titan_control.oidc import OIDCLogin, OIDCSettings
 from titan_control.reconciler import LocalResourceProvider, Reconciler
 from titan_control.service import (
     AuthorizationError,
@@ -29,6 +31,7 @@ from titan_control.store import (
     NotFoundError,
     SQLiteStore,
 )
+from titan_control.teams import TeamDirectory
 from titan_observability.metrics import MetricsRegistry
 from titan_observability.tracing import TraceContext
 
@@ -41,6 +44,9 @@ class HTTPSettings:
     port: int = 8090
     max_request_bytes: int = 65_536
     database_path: str = "var/titan-control.db"
+    deployments: DeploymentSettings = DeploymentSettings()
+    teams_enabled: bool = False
+    oidc: OIDCSettings | None = None
     allowed_origins: tuple[str, ...] = (
         "http://localhost:3000",
         "http://127.0.0.1:3000",
@@ -55,6 +61,12 @@ class HTTPSettings:
         ).strip()
         if not host or not database_path:
             raise ValueError("control-plane host and database path must not be empty")
+        team_database = source.get("TITAN_TEAM_DATABASE", "")
+        oidc = OIDCSettings.from_environ(source)
+        if team_database and Path(team_database).resolve() != Path(database_path).resolve():
+            raise ValueError("on the control API, TITAN_TEAM_DATABASE must match TITAN_DATABASE")
+        if oidc and not team_database:
+            raise ValueError("TITAN_TEAM_DATABASE is required to enable OIDC sign-in")
         return cls(
             host=host,
             port=_bounded_int(source.get("TITAN_CONTROL_PORT", "8090"), 1, 65_535),
@@ -64,6 +76,9 @@ class HTTPSettings:
                 1_048_576,
             ),
             database_path=database_path,
+            deployments=DeploymentSettings.from_environ(source),
+            teams_enabled=bool(team_database),
+            oidc=oidc,
             allowed_origins=tuple(
                 origin.strip()
                 for origin in source.get(
@@ -84,6 +99,8 @@ def create_handler(
     metrics: MetricsRegistry | None = None,
 ) -> Type[BaseHTTPRequestHandler]:
     metric_registry = metrics or MetricsRegistry()
+    teams = TeamDirectory(store) if settings.teams_enabled else None
+    oidc = OIDCLogin(settings.oidc, teams) if settings.oidc and teams else None
 
     class ControlPlaneRequestHandler(BaseHTTPRequestHandler):
         server_version = "Titan-Control"
@@ -145,6 +162,17 @@ def create_handler(
                 path = request_path
                 if path == "/healthz" and self.command == "GET":
                     status, document, extra_headers = 200, {"status": "ok"}, {}
+                elif path in {"/v1/auth/start", "/v1/auth/exchange"} and self.command == "POST":
+                    if oidc is None:
+                        raise _HTTPError(404, "NOT_FOUND", "Team sign-in is disabled")
+                    if self.headers.get("Origin") != oidc.settings.origin or oidc.settings.origin not in settings.allowed_origins:
+                        raise AuthorizationError("team sign-in requires the configured portal origin")
+                    if path.endswith("/start"):
+                        document = oidc.begin()
+                    else:
+                        body = self._require_body(self._read_json_body(request_id))
+                        document = oidc.complete(code=str(body.get("code", "")), state=str(body.get("state", "")))
+                    status, extra_headers = 200, {}
                 else:
                     identity = authenticator.authenticate(
                         self.headers.get("Authorization")
@@ -229,7 +257,7 @@ def create_handler(
                         "event": "control_http_request",
                         "request_id": request_id,
                         "method": self.command,
-                        "path": self.path,
+                        "path": request_path,
                         "status": status,
                         "duration_ms": round(
                             (time.monotonic() - started) * 1_000, 3
@@ -248,6 +276,54 @@ def create_handler(
             request_id: str,
         ) -> tuple[int, object, Mapping[str, str]]:
             segments = [segment for segment in path.split("/") if segment]
+
+            if segments == ["v1", "capabilities"] and self.command == "GET":
+                return 200, {"deployment_targets": ["simulation", *sorted(settings.deployments.targets)], "teams": teams is not None}, {}
+
+            if segments == ["v1", "me"] and self.command == "GET":
+                return 200, {"subject": identity.subject, "roles": identity.roles, "project_roles": dict(identity.project_roles)}, {}
+
+            if segments == ["v1", "auth", "logout"] and self.command == "POST" and teams:
+                teams.logout(self.headers.get("Authorization"))
+                return 200, {"status": "signed out"}, {}
+
+            if len(segments) >= 4 and segments[:2] == ["v1", "projects"] and segments[3] in {"members", "tokens"} and teams:
+                if "admin" not in identity.roles:
+                    raise AuthorizationError("team administration requires an admin role")
+                project_id, collection = segments[2:4]
+                store.get_project(project_id)
+                if collection == "members" and len(segments) == 4:
+                    if self.command == "GET":
+                        return 200, {"items": teams.members(project_id)}, {}
+                    document = self._require_body(body)
+                    email = str(document.get("email", ""))
+                    if self.command == "POST":
+                        return 201, teams.invite(project_id, email, str(document.get("role", "")), actor=identity.subject), {}
+                    if self.command == "DELETE":
+                        teams.remove(project_id, email, actor=identity.subject)
+                        return 200, {"status": "removed"}, {}
+                if collection == "tokens":
+                    if self.command == "GET" and len(segments) == 4:
+                        return 200, {"items": teams.automation_tokens(project_id)}, {}
+                    if self.command == "POST" and len(segments) == 4:
+                        document = self._require_body(body)
+                        hours = document.get("hours", 24)
+                        if type(hours) is not int:
+                            raise ValidationError("hours must be an integer")
+                        return 201, teams.issue_automation(project_id, str(document.get("label", "")), str(document.get("role", "")), hours, actor=identity.subject), {}
+                    if self.command == "DELETE" and len(segments) == 5:
+                        teams.revoke_automation(project_id, segments[4], actor=identity.subject)
+                        return 200, {"status": "revoked"}, {}
+                raise _HTTPError(405, "METHOD_NOT_ALLOWED", "Unsupported team operation")
+
+            if len(segments) == 4 and segments[:2] == ["v1", "resources"] and self.command == "POST":
+                resource_id, action = segments[2:]
+                if action == "rollback":
+                    resource = control_plane.rollback_resource(identity=identity, resource_id=resource_id, expected_generation=self._expected_generation())
+                    return 202, resource.to_dict(), {"ETag": str(resource.generation)}
+                if action == "inspect":
+                    control_plane.inspect_resource(identity=identity, resource_id=resource_id)
+                    return 202, {"status": "queued"}, {}
 
             if segments == ["v1", "projects"]:
                 if self.command == "GET":
@@ -310,6 +386,8 @@ def create_handler(
 
             if segments == ["v1", "reconcile"] and self.command == "POST":
                 self._require_operator(identity)
+                if settings.deployments.targets:
+                    raise ConflictError("the deployment worker processes queued operations automatically")
                 document = body or {}
                 limit = int(document.get("limit", 20))
                 if not 1 <= limit <= 100:
@@ -484,7 +562,7 @@ def build_http_server(
     metrics: MetricsRegistry | None = None,
 ) -> ThreadingHTTPServer:
     persistence = store or SQLiteStore(Path(settings.database_path))
-    control_plane = ControlPlane(persistence)
+    control_plane = ControlPlane(persistence, deployments=settings.deployments)
     handler = create_handler(
         control_plane=control_plane,
         store=persistence,

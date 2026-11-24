@@ -127,7 +127,7 @@ class SQLiteBackupManager:
                 or _sha256(artifact_path) != artifact.sha256
             ):
                 raise BackupError(f"backup artifact failed verification: {artifact.filename}")
-            with closing(sqlite3.connect(f"file:{artifact_path}?mode=ro", uri=True)) as connection:
+            with closing(sqlite3.connect(f"{artifact_path.as_uri()}?mode=ro", uri=True)) as connection:
                 if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                     raise BackupError(f"SQLite integrity failed: {artifact.filename}")
             artifacts.append(artifact)
@@ -162,7 +162,7 @@ class SQLiteBackupManager:
             os.close(descriptor)
             temporary = Path(temporary_name)
             try:
-                with closing(sqlite3.connect(f"file:{source}?mode=ro", uri=True)) as source_connection:
+                with closing(sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)) as source_connection:
                     with closing(sqlite3.connect(temporary)) as destination_connection:
                         source_connection.backup(destination_connection)
                         if destination_connection.execute(
